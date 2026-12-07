@@ -1,0 +1,216 @@
+name: 'Setup sftcrd'
+description: 'Setup sftcrd so other steps can use the virtual smart card through PC/SC'
+inputs:
+  version:
+    description: 'sftcrd release version to install (e.g. 0.1.0 or latest)'
+    required: false
+    default: 'latest'
+  config:
+    description: 'sftcrd config toml'
+    required: false
+    default: ''
+  config-file:
+    description: 'sftcrd config toml file'
+    required: false
+    default: ''
+outputs:
+  version:
+    description: 'Installed sftcrd version'
+    value: ${{ steps.resolve-version.outputs.version }}
+  socket:
+    description: 'Path to the sftcrd PC/SC Unix domain socket'
+    value: ${{ steps.start.outputs.socket }}
+runs:
+  using: 'composite'
+  steps:
+    - id: validate
+      name: Validate environment and inputs
+      shell: bash
+      env:
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_CONFIG_FILE: ${{ inputs.config-file }}
+      run: |
+        set -euo pipefail
+        if [[ "$(uname -s)" != "Linux" ]]; then
+          echo "::error::Unsupported OS '$(uname -s)'. Only Ubuntu/Linux hosts are supported."
+          exit 1
+        fi
+        if ! command -v dpkg >/dev/null 2>&1 || ! command -v apt-get >/dev/null 2>&1; then
+          echo "::error::This action requires a Debian/Ubuntu host with dpkg and apt-get."
+          exit 1
+        fi
+        if ! command -v gh >/dev/null 2>&1; then
+          echo "::error::GitHub CLI (gh) is required."
+          exit 1
+        fi
+        if [[ -n "${INPUT_CONFIG}" && -n "${INPUT_CONFIG_FILE}" ]]; then
+          echo "::error::Cannot specify both 'config' and 'config-file' inputs."
+          exit 1
+        fi
+        if [[ -n "${INPUT_CONFIG_FILE}" && ! -f "${INPUT_CONFIG_FILE}" ]]; then
+          echo "::error::Config file not found: ${INPUT_CONFIG_FILE}"
+          exit 1
+        fi
+        arch="$(dpkg --print-architecture)"
+        case "${arch}" in
+          amd64|arm64) ;;
+          *)
+            echo "::error::Unsupported architecture '${arch}'. Supported architectures: amd64, arm64."
+            exit 1
+            ;;
+        esac
+        echo "arch=${arch}" >> "${GITHUB_OUTPUT}"
+
+    - id: resolve-version
+      name: Resolve sftcrd version
+      shell: bash
+      env:
+        GH_TOKEN: ${{ env.GH_TOKEN || github.token }}
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        repo="plaflamme/sftcrd"
+        requested="${INPUT_VERSION:-latest}"
+        if [[ "${requested}" == "latest" || -z "${requested}" ]]; then
+          tag="$(gh release view --repo "${repo}" --json tagName --jq .tagName)"
+          if [[ -z "${tag}" ]]; then
+            echo "::error::Failed to resolve latest release tag for ${repo}."
+            exit 1
+          fi
+          version="${tag#v}"
+        else
+          version="${requested#v}"
+          tag="v${version}"
+        fi
+        echo "version=${version}" >> "${GITHUB_OUTPUT}"
+        echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+    - id: install
+      name: Download, verify, and install sftcrd
+      shell: bash
+      env:
+        GH_TOKEN: ${{ env.GH_TOKEN || github.token }}
+        SFTCRD_VERSION: ${{ steps.resolve-version.outputs.version }}
+        SFTCRD_TAG: ${{ steps.resolve-version.outputs.tag }}
+        SFTCRD_ARCH: ${{ steps.validate.outputs.arch }}
+      run: |
+        set -euo pipefail
+        sudo_cmd=""
+        [[ "$(id -u)" -eq 0 ]] || sudo_cmd="sudo"
+
+        deb_name="sftcrd_${SFTCRD_VERSION}_${SFTCRD_ARCH}.deb"
+        tmpdir="$(mktemp -d)"
+        trap 'rm -rf "${tmpdir}"' EXIT
+
+        gh release download "${SFTCRD_TAG}" \
+          --repo plaflamme/sftcrd \
+          --dir "${tmpdir}" \
+          --pattern "${deb_name}" \
+          --pattern "SHA256SUMS"
+        (
+          cd "${tmpdir}"
+          awk -v file="${deb_name}" '$2 == file { print }' SHA256SUMS | sha256sum -c -
+        )
+
+        ${sudo_cmd} apt-get update -qq
+        ${sudo_cmd} env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${tmpdir}/${deb_name}"
+
+    - id: polkit
+      name: Configure polkit for PC/SC access
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo_cmd=""
+        [[ "$(id -u)" -eq 0 ]] || sudo_cmd="sudo"
+
+        ${sudo_cmd} mkdir -p /etc/polkit-1/rules.d
+        ${sudo_cmd} tee /etc/polkit-1/rules.d/50-pcscd.rules >/dev/null <<'EOF'
+        polkit.addRule(function(action, subject) {
+          if (action.id == "org.debian.pcsc-lite.access_pcsc" ||
+              action.id == "org.debian.pcsc-lite.access_card") {
+            return polkit.Result.YES;
+          }
+        });
+        EOF
+
+    - id: configure
+      name: Write sftcrd configuration
+      if: inputs.config != '' || inputs.config-file != ''
+      shell: bash
+      env:
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_CONFIG_FILE: ${{ inputs.config-file }}
+      run: |
+        set -euo pipefail
+        sudo_cmd=""
+        [[ "$(id -u)" -eq 0 ]] || sudo_cmd="sudo"
+
+        config_path="/etc/sftcrd/config.toml"
+        ${sudo_cmd} mkdir -p /etc/sftcrd
+        if [[ -n "${INPUT_CONFIG}" ]]; then
+          printf '%s\n' "${INPUT_CONFIG}" | ${sudo_cmd} tee "${config_path}" >/dev/null
+        else
+          ${sudo_cmd} cp "${INPUT_CONFIG_FILE}" "${config_path}"
+        fi
+        ${sudo_cmd} chmod 0644 "${config_path}"
+        echo "config_path=${config_path}" >> "${GITHUB_OUTPUT}"
+
+    - id: start
+      name: Start sftcrd daemon and restart pcscd
+      shell: bash
+      env:
+        SFTCRD_CONFIG: ${{ steps.configure.outputs.config_path }}
+        SFTCRD_VERSION: ${{ steps.resolve-version.outputs.version }}
+      run: |
+        set -euo pipefail
+        sudo_cmd=""
+        [[ "$(id -u)" -eq 0 ]] || sudo_cmd="sudo"
+
+        socket_path="/run/sftcrd/sftcrd.sock"
+        ${sudo_cmd} mkdir -p /run/sftcrd
+        ${sudo_cmd} chmod 0755 /run/sftcrd
+        sftcrd_args=(pcscd --socket "${socket_path}")
+        if [[ -n "${SFTCRD_CONFIG}" ]]; then
+          sftcrd_args+=(--config "${SFTCRD_CONFIG}")
+        fi
+
+        if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+          ${sudo_cmd} systemctl stop sftcrd.service >/dev/null 2>&1 || true
+          ${sudo_cmd} systemctl reset-failed sftcrd.service >/dev/null 2>&1 || true
+          ${sudo_cmd} systemd-run \
+            --unit=sftcrd \
+            --description="sftcrd virtual smartcard daemon" \
+            --property=Restart=on-failure \
+            /usr/bin/sftcrd "${sftcrd_args[@]}"
+        else
+          ${sudo_cmd} pkill -x sftcrd >/dev/null 2>&1 || true
+          ${sudo_cmd} nohup /usr/bin/sftcrd "${sftcrd_args[@]}" </dev/null >/var/log/sftcrd.log 2>&1 &
+        fi
+
+        for _ in $(seq 1 50); do
+          if [[ -S "${socket_path}" ]]; then
+            break
+          fi
+          sleep 0.1
+        done
+        if [[ ! -S "${socket_path}" ]]; then
+          echo "::error::sftcrd socket ${socket_path} did not appear within 5 seconds."
+          if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+            ${sudo_cmd} journalctl -u sftcrd --no-pager -n 50 || true
+          elif [[ -f /var/log/sftcrd.log ]]; then
+            cat /var/log/sftcrd.log || true
+          fi
+          exit 1
+        fi
+
+        ${sudo_cmd} chmod 0666 "${socket_path}"
+
+        if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+          ${sudo_cmd} systemctl restart pcscd.service
+        else
+          ${sudo_cmd} pkill -x pcscd >/dev/null 2>&1 || true
+          ${sudo_cmd} /usr/sbin/pcscd
+        fi
+
+        echo "socket=${socket_path}" >> "${GITHUB_OUTPUT}"
+        echo "sftcrd ${SFTCRD_VERSION} is ready on ${socket_path}."

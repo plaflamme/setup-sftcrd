@@ -1,0 +1,99 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-default:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: sftcrd
+        uses: ./
+
+      - name: Verify outputs and default card
+        run: |
+          set -euo pipefail
+          test -n "${{ steps.sftcrd.outputs.version }}"
+          test -S "${{ steps.sftcrd.outputs.socket }}"
+
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends yubico-piv-tool
+
+          status=""
+          for _ in $(seq 1 30); do
+            if status="$(yubico-piv-tool -r sftcrd -a status 2>/dev/null)"; then
+              break
+            fi
+            sleep 0.5
+          done
+          printf '%s\n' "$status"
+          printf '%s\n' "$status" | grep -q 'Serial Number:.*87654321'
+
+  test-inline-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: sftcrd
+        uses: ./
+        with:
+          config: |
+            serial = 12345
+
+      - name: Verify inline config
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends yubico-piv-tool
+
+          status=""
+          for _ in $(seq 1 30); do
+            if status="$(yubico-piv-tool -r sftcrd -a status 2>/dev/null)"; then
+              break
+            fi
+            sleep 0.5
+          done
+          printf '%s\n' "$status"
+          printf '%s\n' "$status" | grep -q 'Serial Number:.*12345'
+
+  test-config-file:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write config file
+        run: |
+          cat <<'EOF' > "${{ runner.temp }}/sftcrd.toml"
+          serial = 67890
+          EOF
+
+      - id: sftcrd
+        uses: ./
+        with:
+          config-file: ${{ runner.temp }}/sftcrd.toml
+
+      - name: Verify config-file
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends yubico-piv-tool
+
+          status=""
+          for _ in $(seq 1 30); do
+            if status="$(yubico-piv-tool -r sftcrd -a status 2>/dev/null)"; then
+              break
+            fi
+            sleep 0.5
+          done
+          printf '%s\n' "$status"
+          printf '%s\n' "$status" | grep -q 'Serial Number:.*67890'

@@ -73,6 +73,22 @@ jobs:
           fido2-assert -G -i "${{ runner.temp }}/assert_in" -o "${{ runner.temp }}/assert_out" "${dev}"
           fido2-assert -V -i "${{ runner.temp }}/assert_out" "${{ runner.temp }}/pub.pem" es256
 
+      - name: Dump diagnostic logs
+        if: failure()
+        run: |
+          echo "=== /dev/uhid & /run/sftcrd ==="
+          ls -la /dev/uhid /run/sftcrd /etc/default/sftcrd || true
+          echo "=== /etc/default/sftcrd ==="
+          cat /etc/default/sftcrd || true
+          echo "=== systemctl status sftcrd ==="
+          sudo systemctl status sftcrd.socket sftcrd.service --no-pager || true
+          echo "=== journalctl sftcrd ==="
+          sudo journalctl -u sftcrd.socket -u sftcrd.service --no-pager -n 100 || true
+          echo "=== systemctl status pcscd ==="
+          sudo systemctl status pcscd.service --no-pager || true
+          echo "=== journalctl pcscd ==="
+          sudo journalctl -u pcscd.service -u pcscd.socket --no-pager -n 100 || true
+
   test-inline-config:
     runs-on: ubuntu-latest
     steps:

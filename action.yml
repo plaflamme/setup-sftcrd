@@ -150,7 +150,8 @@ runs:
         fi
 
         ${sudo_cmd} mkdir -p /etc/udev/rules.d
-        ${sudo_cmd} tee /etc/udev/rules.d/50-sftcrd-uhid.rules >/dev/null <<'EOF'
+        ${sudo_cmd} tee /etc/udev/rules.d/99-sftcrd-uhid.rules >/dev/null <<'EOF'
+        KERNEL=="uhid", GROUP="sftcrd", MODE="0660"
         KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="0003:1209:5F7C.*", MODE="0666"
         EOF
         if command -v udevadm >/dev/null 2>&1; then

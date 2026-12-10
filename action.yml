@@ -120,6 +120,10 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        if [[ -f /usr/share/polkit-1/rules.d/50-sftcrd-pcscd.rules ]]; then
+          echo "Using polkit rule packaged by sftcrd."
+          exit 0
+        fi
         sudo_cmd=""
         [[ "$(id -u)" -eq 0 ]] || sudo_cmd="sudo"
 
@@ -151,6 +155,8 @@ runs:
         EOF
         if command -v udevadm >/dev/null 2>&1; then
           ${sudo_cmd} udevadm control --reload-rules || true
+          ${sudo_cmd} udevadm trigger --subsystem-match=misc --sysname-match=uhid || true
+          ${sudo_cmd} udevadm settle --timeout=5 || true
         fi
 
     - id: configure
@@ -172,7 +178,12 @@ runs:
         else
           ${sudo_cmd} cp "${INPUT_CONFIG_FILE}" "${config_path}"
         fi
-        ${sudo_cmd} chmod 0644 "${config_path}"
+        if getent group sftcrd >/dev/null 2>&1; then
+          ${sudo_cmd} chown root:sftcrd "${config_path}"
+          ${sudo_cmd} chmod 0640 "${config_path}"
+        else
+          ${sudo_cmd} chmod 0644 "${config_path}"
+        fi
         echo "config_path=${config_path}" >> "${GITHUB_OUTPUT}"
 
     - id: start
@@ -187,24 +198,37 @@ runs:
         [[ "$(id -u)" -eq 0 ]] || sudo_cmd="sudo"
 
         socket_path="/run/sftcrd/sftcrd.sock"
-        ${sudo_cmd} mkdir -p /run/sftcrd
-        ${sudo_cmd} chmod 0755 /run/sftcrd
-        sftcrd_args=(pcscd --socket "${socket_path}" --uhid)
+        extra_args="--uhid"
         if [[ -n "${SFTCRD_CONFIG}" ]]; then
-          sftcrd_args+=(--config "${SFTCRD_CONFIG}")
+          extra_args+=" --config ${SFTCRD_CONFIG}"
         fi
 
-        if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-          ${sudo_cmd} systemctl stop sftcrd.service >/dev/null 2>&1 || true
-          ${sudo_cmd} systemctl reset-failed sftcrd.service >/dev/null 2>&1 || true
-          ${sudo_cmd} systemd-run \
-            --unit=sftcrd \
-            --description="sftcrd virtual smartcard daemon" \
-            --property=Restart=on-failure \
-            /usr/bin/sftcrd "${sftcrd_args[@]}"
+        if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]] && systemctl cat sftcrd.service >/dev/null 2>&1; then
+          ${sudo_cmd} tee /etc/default/sftcrd >/dev/null <<EOF
+        SFTCRD_ARGS="${extra_args}"
+        RUST_LOG="info"
+        EOF
+          ${sudo_cmd} systemctl restart sftcrd.socket sftcrd.service
         else
-          ${sudo_cmd} pkill -x sftcrd >/dev/null 2>&1 || true
-          ${sudo_cmd} nohup /usr/bin/sftcrd "${sftcrd_args[@]}" </dev/null >/var/log/sftcrd.log 2>&1 &
+          ${sudo_cmd} mkdir -p /run/sftcrd
+          ${sudo_cmd} chmod 0755 /run/sftcrd
+          sftcrd_args=(pcscd --socket "${socket_path}" --uhid)
+          if [[ -n "${SFTCRD_CONFIG}" ]]; then
+            sftcrd_args+=(--config "${SFTCRD_CONFIG}")
+          fi
+
+          if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+            ${sudo_cmd} systemctl stop sftcrd.service >/dev/null 2>&1 || true
+            ${sudo_cmd} systemctl reset-failed sftcrd.service >/dev/null 2>&1 || true
+            ${sudo_cmd} systemd-run \
+              --unit=sftcrd \
+              --description="sftcrd virtual smartcard daemon" \
+              --property=Restart=on-failure \
+              /usr/bin/sftcrd "${sftcrd_args[@]}"
+          else
+            ${sudo_cmd} pkill -x sftcrd >/dev/null 2>&1 || true
+            ${sudo_cmd} nohup /usr/bin/sftcrd "${sftcrd_args[@]}" </dev/null >/var/log/sftcrd.log 2>&1 &
+          fi
         fi
 
         for _ in $(seq 1 50); do
@@ -216,14 +240,16 @@ runs:
         if [[ ! -S "${socket_path}" ]]; then
           echo "::error::sftcrd socket ${socket_path} did not appear within 5 seconds."
           if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-            ${sudo_cmd} journalctl -u sftcrd --no-pager -n 50 || true
+            ${sudo_cmd} journalctl -u sftcrd.socket -u sftcrd.service --no-pager -n 50 || true
           elif [[ -f /var/log/sftcrd.log ]]; then
             cat /var/log/sftcrd.log || true
           fi
           exit 1
         fi
 
-        ${sudo_cmd} chmod 0666 "${socket_path}"
+        if ! (command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]] && systemctl cat sftcrd.service >/dev/null 2>&1); then
+          ${sudo_cmd} chmod 0666 "${socket_path}"
+        fi
 
         if command -v udevadm >/dev/null 2>&1; then
           ${sudo_cmd} udevadm settle --timeout=5 || true

@@ -70,10 +70,10 @@ steps:
 1. Validates the host is Debian/Ubuntu (`amd64` or `arm64`), `gh` is available, and inputs are valid.
 2. Resolves the target `sftcrd` release via `gh` and downloads its `.deb` package and `SHA256SUMS`.
 3. Verifies the SHA-256 checksum and installs the `.deb` package (along with `pcscd`).
-4. Configures `/etc/polkit-1/rules.d/50-pcscd.rules` so non-root workflow steps can access PC/SC.
+4. Uses the polkit rule packaged by `sftcrd` (or configures `/etc/polkit-1/rules.d/50-pcscd.rules` on older `sftcrd` releases) so non-root workflow steps can access PC/SC.
 5. Loads the `uhid` kernel module if needed and configures `/etc/udev/rules.d/50-sftcrd-uhid.rules` so non-root workflow steps can access the virtual `/dev/hidraw*` FIDO2 device.
 6. Writes `/etc/sftcrd/config.toml` if `config` or `config-file` was provided.
-7. Starts `sftcrd pcscd --uhid` on `/run/sftcrd/sftcrd.sock` and restarts `pcscd`.
+7. Configures `/etc/default/sftcrd` and starts the packaged `sftcrd.socket` / `sftcrd.service` units (or launches `sftcrd pcscd --uhid` directly on older releases) on `/run/sftcrd/sftcrd.sock`, then restarts `pcscd`.
 
 ## Releasing
 

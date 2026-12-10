@@ -145,9 +145,7 @@ runs:
         sudo_cmd=""
         [[ "$(id -u)" -eq 0 ]] || sudo_cmd="sudo"
 
-        if [[ ! -e /dev/uhid ]]; then
-          ${sudo_cmd} modprobe uhid
-        fi
+        ${sudo_cmd} modprobe uhid || true
 
         ${sudo_cmd} mkdir -p /etc/udev/rules.d
         ${sudo_cmd} tee /etc/udev/rules.d/99-sftcrd-uhid.rules >/dev/null <<'EOF'
@@ -156,8 +154,12 @@ runs:
         EOF
         if command -v udevadm >/dev/null 2>&1; then
           ${sudo_cmd} udevadm control --reload-rules || true
-          ${sudo_cmd} udevadm trigger --subsystem-match=misc --sysname-match=uhid || true
+          ${sudo_cmd} udevadm trigger --action=add --subsystem-match=misc --sysname-match=uhid || true
           ${sudo_cmd} udevadm settle --timeout=5 || true
+        fi
+        if [[ -e /dev/uhid ]] && getent group sftcrd >/dev/null 2>&1; then
+          ${sudo_cmd} chgrp sftcrd /dev/uhid
+          ${sudo_cmd} chmod 0660 /dev/uhid
         fi
 
     - id: configure

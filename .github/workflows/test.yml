@@ -39,6 +39,40 @@ jobs:
           printf '%s\n' "$status"
           printf '%s\n' "$status" | grep -q 'Serial Number:.*87654321'
 
+      - name: Verify FIDO2 over UHID
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fido2-tools
+
+          dev=""
+          for _ in $(seq 1 30); do
+            dev="$(fido2-token -L 2>/dev/null | sed -n 's/^\(\/dev\/hidraw[0-9]*\): vendor=0x1209, product=0x5f7c.*/\1/p' | head -n 1 || true)"
+            if [[ -n "${dev}" ]]; then
+              break
+            fi
+            sleep 0.5
+          done
+          test -n "${dev}"
+
+          info="$(fido2-token -I "${dev}")"
+          printf '%s\n' "${info}"
+          printf '%s\n' "${info}" | grep -q 'FIDO_2_1'
+
+          challenge="$(printf 'setup-sftcrd-uhid-test' | openssl dgst -sha256 -binary | base64 -w0)"
+          user_id="$(printf 'test-user' | base64 -w0)"
+
+          printf '%s\nsftcrd.example\ntest@sftcrd.example\n%s\n' "${challenge}" "${user_id}" > "${{ runner.temp }}/cred_in"
+          fido2-cred -M -i "${{ runner.temp }}/cred_in" -o "${{ runner.temp }}/cred_out" "${dev}" es256
+          fido2-cred -V -i "${{ runner.temp }}/cred_out" -o "${{ runner.temp }}/cred_verified" es256
+
+          cred_id="$(head -n 1 "${{ runner.temp }}/cred_verified")"
+          tail -n +2 "${{ runner.temp }}/cred_verified" > "${{ runner.temp }}/pub.pem"
+
+          printf '%s\nsftcrd.example\n%s\n' "${challenge}" "${cred_id}" > "${{ runner.temp }}/assert_in"
+          fido2-assert -G -i "${{ runner.temp }}/assert_in" -o "${{ runner.temp }}/assert_out" "${dev}"
+          fido2-assert -V -i "${{ runner.temp }}/assert_out" "${{ runner.temp }}/pub.pem" es256
+
   test-inline-config:
     runs-on: ubuntu-latest
     steps:

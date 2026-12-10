@@ -1,6 +1,6 @@
 # setup-sftcrd
 
-A GitHub Action to install and start [`sftcrd`](https://github.com/plaflamme/sftcrd) on Ubuntu runners so subsequent workflow steps can interact with a virtual smart card (PIV and OpenPGP) through PC/SC.
+A GitHub Action to install and start [`sftcrd`](https://github.com/plaflamme/sftcrd) on Ubuntu runners so subsequent workflow steps can interact with a virtual smart card (PIV, OpenPGP, and FIDO2) through PC/SC and UHID (`/dev/hidraw*`).
 
 ## Supported Platforms
 
@@ -44,14 +44,14 @@ steps:
 steps:
   - uses: plaflamme/setup-sftcrd@v1
     with:
-      version: 0.1.0
+      version: 0.2.0
 ```
 
 ## Inputs
 
 | Input | Description | Required | Default |
 | :--- | :--- | :--- | :--- |
-| `version` | `sftcrd` release version to install (e.g. `0.1.0` or `latest`) | No | `latest` |
+| `version` | `sftcrd` release version to install (e.g. `0.2.0` or `latest`) | No | `latest` |
 | `config` | Inline `sftcrd` TOML configuration | No | `""` |
 | `config-file` | Path to a `sftcrd` TOML configuration file | No | `""` |
 
@@ -71,8 +71,9 @@ steps:
 2. Resolves the target `sftcrd` release via `gh` and downloads its `.deb` package and `SHA256SUMS`.
 3. Verifies the SHA-256 checksum and installs the `.deb` package (along with `pcscd`).
 4. Configures `/etc/polkit-1/rules.d/50-pcscd.rules` so non-root workflow steps can access PC/SC.
-5. Writes `/etc/sftcrd/config.toml` if `config` or `config-file` was provided.
-6. Starts `sftcrd pcscd` on `/run/sftcrd/sftcrd.sock` and restarts `pcscd`.
+5. Loads the `uhid` kernel module if needed and configures `/etc/udev/rules.d/50-sftcrd-uhid.rules` so non-root workflow steps can access the virtual `/dev/hidraw*` FIDO2 device.
+6. Writes `/etc/sftcrd/config.toml` if `config` or `config-file` was provided.
+7. Starts `sftcrd pcscd --uhid` on `/run/sftcrd/sftcrd.sock` and restarts `pcscd`.
 
 ## Releasing
 

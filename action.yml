@@ -1,8 +1,8 @@
 name: 'Setup sftcrd'
-description: 'Setup sftcrd so other steps can use the virtual smart card through PC/SC'
+description: 'Setup sftcrd so other steps can use the virtual smart card through PC/SC and UHID'
 inputs:
   version:
-    description: 'sftcrd release version to install (e.g. 0.1.0 or latest)'
+    description: 'sftcrd release version to install (e.g. 0.2.0 or latest)'
     required: false
     default: 'latest'
   config:
@@ -133,6 +133,26 @@ runs:
         });
         EOF
 
+    - id: uhid
+      name: Configure UHID and hidraw permissions
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo_cmd=""
+        [[ "$(id -u)" -eq 0 ]] || sudo_cmd="sudo"
+
+        if [[ ! -e /dev/uhid ]]; then
+          ${sudo_cmd} modprobe uhid
+        fi
+
+        ${sudo_cmd} mkdir -p /etc/udev/rules.d
+        ${sudo_cmd} tee /etc/udev/rules.d/50-sftcrd-uhid.rules >/dev/null <<'EOF'
+        KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="0003:1209:5F7C.*", MODE="0666"
+        EOF
+        if command -v udevadm >/dev/null 2>&1; then
+          ${sudo_cmd} udevadm control --reload-rules || true
+        fi
+
     - id: configure
       name: Write sftcrd configuration
       if: inputs.config != '' || inputs.config-file != ''
@@ -169,7 +189,7 @@ runs:
         socket_path="/run/sftcrd/sftcrd.sock"
         ${sudo_cmd} mkdir -p /run/sftcrd
         ${sudo_cmd} chmod 0755 /run/sftcrd
-        sftcrd_args=(pcscd --socket "${socket_path}")
+        sftcrd_args=(pcscd --socket "${socket_path}" --uhid)
         if [[ -n "${SFTCRD_CONFIG}" ]]; then
           sftcrd_args+=(--config "${SFTCRD_CONFIG}")
         fi
@@ -204,6 +224,10 @@ runs:
         fi
 
         ${sudo_cmd} chmod 0666 "${socket_path}"
+
+        if command -v udevadm >/dev/null 2>&1; then
+          ${sudo_cmd} udevadm settle --timeout=5 || true
+        fi
 
         if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
           ${sudo_cmd} systemctl restart pcscd.service
